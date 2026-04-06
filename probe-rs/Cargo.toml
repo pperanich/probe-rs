@@ -33,8 +33,8 @@ builtin-formats = ["dep:uf2-decode", "object", "flate2", "dep:ihex"]
 
 coredump = ["object", "dep:rmp-serde", "dep:dunce"]
 
-# BCM2835 GPIO bitbang JTAG probe (Raspberry Pi)
-bcm2835gpio = ["dep:libc"]
+# Raspberry Pi GPIO bitbang probe (JTAG/SWD)
+rpi-gpio = ["dep:libc"]
 
 # Enable helpers for testing
 test = ["object"]

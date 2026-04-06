@@ -1,17 +1,17 @@
-//! Pin configuration for BCM2835 GPIO bitbang probe.
+//! Pin configuration for the Raspberry Pi GPIO bitbang probe.
 //!
-//! Pin assignments are configurable via the `PROBE_RS_BCM2835_PINS` environment variable.
+//! Pin assignments are configurable via the `PROBE_RS_RPI_PINS` environment variable.
 //! The format is a comma-separated list of `key=value` pairs:
 //!
 //! ```text
-//! PROBE_RS_BCM2835_PINS="tck=11,tms=8,tdi=10,tdo=9,trst=7,srst=18"
+//! PROBE_RS_RPI_PINS="tck=11,tms=8,tdi=10,tdo=9,trst=7,srst=18"
 //! ```
 //!
 //! For SWD, pins default to the JTAG assignments per the SWJ-DP standard
 //! (TCK→SWCLK, TMS→SWDIO). Override with explicit `swclk` and `swdio` keys:
 //!
 //! ```text
-//! PROBE_RS_BCM2835_PINS="tck=11,tms=8,tdi=10,tdo=9,swclk=11,swdio=8,drive=open-drain"
+//! PROBE_RS_RPI_PINS="tck=11,tms=8,tdi=10,tdo=9,swclk=11,swdio=8,drive=open-drain"
 //! ```
 //!
 //! Default pin assignments match OpenOCD's `raspberrypi-gpio-connector.cfg`.
@@ -43,7 +43,7 @@ impl fmt::Display for DriveMode {
     }
 }
 
-/// Pin assignments for the BCM2835 GPIO bitbang probe.
+/// Pin assignments for the Raspberry Pi GPIO bitbang probe.
 ///
 /// Supports both JTAG and SWD protocols. SWD pins default to the JTAG
 /// assignments per the SWJ-DP standard (TCK→SWCLK, TMS→SWDIO).
@@ -169,10 +169,10 @@ pub enum PinConfigError {
 }
 
 impl PinConfig {
-    /// Load pin configuration from the `PROBE_RS_BCM2835_PINS` environment variable,
+    /// Load pin configuration from the `PROBE_RS_RPI_PINS` environment variable,
     /// falling back to defaults if unset.
     pub fn from_env() -> Result<Self, PinConfigError> {
-        match std::env::var("PROBE_RS_BCM2835_PINS") {
+        match std::env::var("PROBE_RS_RPI_PINS") {
             Ok(val) => {
                 let config = Self::parse(&val)?;
                 config.validate()?;

@@ -2,8 +2,8 @@
 pub(crate) mod common;
 pub mod usb_util;
 
-#[cfg(feature = "bcm2835gpio")]
-pub mod bcm2835gpio;
+#[cfg(feature = "rpi-gpio")]
+pub mod rpi_gpio;
 pub mod blackmagic;
 pub mod ch347usbjtag;
 pub mod cmsisdap;
@@ -60,8 +60,8 @@ static DRIVERS: LazyLock<RwLock<Vec<&'static dyn ProbeFactory>>> = LazyLock::new
         &ch347usbjtag::Ch347UsbJtagFactory,
     ];
 
-    #[cfg(feature = "bcm2835gpio")]
-    probes.push(&bcm2835gpio::Bcm2835GpioFactory);
+    #[cfg(feature = "rpi-gpio")]
+    probes.push(&rpi_gpio::RpiGpioFactory);
 
     RwLock::new(probes)
 });

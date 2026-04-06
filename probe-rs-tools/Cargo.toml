@@ -24,6 +24,8 @@ remote = [
     "dep:rustls",
     "dep:tempfile",
 ]
+# Raspberry Pi GPIO bitbang probe (JTAG/SWD)
+rpi-gpio = ["probe-rs/rpi-gpio"]
 
 [dependencies]
 anyhow = { workspace = true }

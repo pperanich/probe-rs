@@ -1,9 +1,10 @@
-//! BCM2835 GPIO bitbang debug probe (JTAG and SWD).
+//! Raspberry Pi GPIO bitbang debug probe (JTAG and SWD).
 //!
 //! This probe driver uses the Raspberry Pi's GPIO pins to implement JTAG and SWD
-//! bitbanging, similar to OpenOCD's `bcm2835gpio` adapter driver. It enables
-//! probe-rs to debug targets directly from a Raspberry Pi without requiring
-//! a dedicated debug probe.
+//! bitbanging, similar to OpenOCD's `bcm2835gpio` adapter driver. It supports
+//! BCM2835/BCM2836/BCM2837/BCM2711 SoCs (Pi 1 through Pi 4) and enables probe-rs
+//! to debug targets directly from a Raspberry Pi without requiring a dedicated
+//! debug probe.
 //!
 //! # Pin Configuration
 //!
@@ -22,12 +23,12 @@
 //!
 //! Override via environment variable:
 //! ```text
-//! PROBE_RS_BCM2835_PINS="tck=11,tms=8,tdi=10,tdo=9,trst=7,srst=18"
+//! PROBE_RS_RPI_PINS="tck=11,tms=8,tdi=10,tdo=9,trst=7,srst=18"
 //! ```
 //!
 //! For SWD with separate pins or open-drain mode:
 //! ```text
-//! PROBE_RS_BCM2835_PINS="tck=11,tms=8,tdi=10,tdo=9,swclk=2,swdio=3,drive=open-drain"
+//! PROBE_RS_RPI_PINS="tck=11,tms=8,tdi=10,tdo=9,swclk=2,swdio=3,drive=open-drain"
 //! ```
 
 mod gpio;
@@ -69,17 +70,17 @@ const PROBE_PID: u16 = 0xBCBB; // "BCm2835 BitBang"
 /// Default clock speed in kHz.
 const DEFAULT_SPEED_KHZ: u32 = 1000;
 
-/// Factory for creating BCM2835 GPIO bitbang probes.
+/// Factory for creating Raspberry Pi GPIO bitbang probes.
 #[derive(Debug)]
-pub struct Bcm2835GpioFactory;
+pub struct RpiGpioFactory;
 
-impl std::fmt::Display for Bcm2835GpioFactory {
+impl std::fmt::Display for RpiGpioFactory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("BCM2835 GPIO")
+        f.write_str("Raspberry Pi GPIO")
     }
 }
 
-impl ProbeFactory for Bcm2835GpioFactory {
+impl ProbeFactory for RpiGpioFactory {
     fn open(
         &self,
         selector: &DebugProbeSelector,
@@ -90,11 +91,11 @@ impl ProbeFactory for Bcm2835GpioFactory {
             ));
         }
 
-        let pins = PinConfig::from_env().map_err(Bcm2835Error::from)?;
+        let pins = PinConfig::from_env().map_err(RpiGpioError::from)?;
 
-        tracing::info!("Opening BCM2835 GPIO probe with pins: {pins}");
+        tracing::info!("Opening Raspberry Pi GPIO probe with pins: {pins}");
 
-        let gpio = GpioRegisters::open().map_err(Bcm2835Error::from)?;
+        let gpio = GpioRegisters::open().map_err(RpiGpioError::from)?;
 
         let soc = gpio.soc_variant();
         let jtag_pins = JtagPins {
@@ -114,14 +115,14 @@ impl ProbeFactory for Bcm2835GpioFactory {
 
         let pad_registers = PadRegisters::try_open(soc);
 
-        Ok(Box::new(Bcm2835GpioProbe {
+        Ok(Box::new(RpiGpioProbe {
             gpio,
             pins,
             jtag_pins,
             swd_pins,
             protocol: None,
             speed_khz: DEFAULT_SPEED_KHZ,
-            jtag_delay: Bcm2835GpioProbe::compute_delay(DEFAULT_SPEED_KHZ, soc),
+            jtag_delay: RpiGpioProbe::compute_delay(DEFAULT_SPEED_KHZ, soc),
             jtag_state: JtagDriverState::default(),
             swd_settings: SwdSettings::default(),
             captured_bits: BitVec::with_capacity(256),
@@ -143,11 +144,11 @@ impl ProbeFactory for Bcm2835GpioFactory {
         }
 
         vec![DebugProbeInfo::new(
-            "BCM2835 GPIO Bitbang",
+            "Raspberry Pi GPIO Bitbang",
             PROBE_VID,
             PROBE_PID,
             None,
-            &Bcm2835GpioFactory,
+            &RpiGpioFactory,
             None,
             false,
         )]
@@ -174,9 +175,9 @@ struct SwdPins {
     swdio_dir_buf: Option<PrecomputedPin>,
 }
 
-/// BCM2835 GPIO bitbang debug probe.
+/// Raspberry Pi GPIO bitbang debug probe.
 #[derive(Debug)]
-pub struct Bcm2835GpioProbe {
+pub struct RpiGpioProbe {
     gpio: GpioRegisters,
     pins: PinConfig,
     jtag_pins: JtagPins,
@@ -197,10 +198,10 @@ pub struct Bcm2835GpioProbe {
     attached: bool,
 }
 
-impl Bcm2835GpioProbe {
+impl RpiGpioProbe {
     /// Configure GPIO pin directions for JTAG operation.
     fn configure_jtag_pins(&mut self) -> Result<(), DebugProbeError> {
-        let map_err = Bcm2835Error::from;
+        let map_err = RpiGpioError::from;
 
         self.gpio.set_pin_output(self.pins.tck).map_err(map_err)?;
         self.gpio.set_pin_output(self.pins.tms).map_err(map_err)?;
@@ -227,7 +228,7 @@ impl Bcm2835GpioProbe {
 
     /// Configure GPIO pin directions for SWD operation.
     fn configure_swd_pins(&mut self) -> Result<(), DebugProbeError> {
-        let map_err = Bcm2835Error::from;
+        let map_err = RpiGpioError::from;
 
         let swclk = self.pins.effective_swclk();
         let swdio = self.pins.effective_swdio();
@@ -355,11 +356,11 @@ impl Bcm2835GpioProbe {
     }
 }
 
-impl DebugProbe for Bcm2835GpioProbe {
+impl DebugProbe for RpiGpioProbe {
     fn get_name(&self) -> &str {
         match self.protocol {
-            Some(WireProtocol::Swd) => "BCM2835 GPIO SWD",
-            _ => "BCM2835 GPIO JTAG",
+            Some(WireProtocol::Swd) => "Raspberry Pi GPIO SWD",
+            _ => "Raspberry Pi GPIO JTAG",
         }
     }
 
@@ -375,7 +376,7 @@ impl DebugProbe for Bcm2835GpioProbe {
     }
 
     fn attach(&mut self) -> Result<(), DebugProbeError> {
-        tracing::debug!("Attaching BCM2835 GPIO probe (protocol: {:?})...", self.protocol);
+        tracing::debug!("Attaching Raspberry Pi GPIO probe (protocol: {:?})...", self.protocol);
 
         self.original_gpfsel = self.gpio.read_gpfsel_all();
 
@@ -394,7 +395,7 @@ impl DebugProbe for Bcm2835GpioProbe {
 
     fn detach(&mut self) -> Result<(), crate::Error> {
         if self.attached {
-            tracing::debug!("Detaching BCM2835 GPIO probe, restoring pin config...");
+            tracing::debug!("Detaching Raspberry Pi GPIO probe, restoring pin config...");
             self.restore_pins();
             self.attached = false;
         }
@@ -475,7 +476,7 @@ impl DebugProbe for Bcm2835GpioProbe {
     }
 }
 
-impl RawJtagIo for Bcm2835GpioProbe {
+impl RawJtagIo for RpiGpioProbe {
     fn shift_bit(
         &mut self,
         tms: bool,
@@ -545,7 +546,7 @@ impl RawJtagIo for Bcm2835GpioProbe {
     }
 }
 
-impl RawSwdIo for Bcm2835GpioProbe {
+impl RawSwdIo for RpiGpioProbe {
     fn swd_io<S>(&mut self, swdio: S) -> Result<Vec<bool>, DebugProbeError>
     where
         S: IntoIterator<Item = IoSequenceItem>,
@@ -648,12 +649,12 @@ impl RawSwdIo for Bcm2835GpioProbe {
     }
 }
 
-impl AutoImplementJtagAccess for Bcm2835GpioProbe {}
-impl DapProbe for Bcm2835GpioProbe {}
+impl AutoImplementJtagAccess for RpiGpioProbe {}
+impl DapProbe for RpiGpioProbe {}
 
 /// Probe-specific error type.
 #[derive(Debug, thiserror::Error)]
-pub enum Bcm2835Error {
+pub enum RpiGpioError {
     /// GPIO register access error.
     #[error("GPIO error: {0}")]
     Gpio(#[from] gpio::GpioError),
@@ -663,4 +664,4 @@ pub enum Bcm2835Error {
     PinConfig(#[from] pin_config::PinConfigError),
 }
 
-impl crate::probe::ProbeError for Bcm2835Error {}
+impl crate::probe::ProbeError for RpiGpioError {}
