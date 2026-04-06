@@ -26,11 +26,6 @@ const GPSET0: usize = 0x1C / 4; // Pin output set registers (0-1)
 const GPCLR0: usize = 0x28 / 4; // Pin output clear registers (0-1)
 const GPLEV0: usize = 0x34 / 4; // Pin level registers (0-1)
 
-// Note: GPIO pad configuration (drive strength, slew rate, hysteresis) is at a
-// separate peripheral address and requires /dev/mem. OpenOCD sets pads to 4mA drive,
-// slew-limited, hysteresis-enabled (0x5a000009). This could be added as a future
-// enhancement when using the /dev/mem path.
-
 /// Size of the GPIO register block to map (one 4K page).
 const GPIO_BLOCK_SIZE: usize = 4096;
 
@@ -44,6 +39,21 @@ const MEM_PATH: &str = "/dev/mem";
 const BCM2835_GPIO_BASE: u64 = 0x2020_0000; // Pi 1, Pi Zero
 const BCM2836_GPIO_BASE: u64 = 0x3F20_0000; // Pi 2, Pi 3
 const BCM2711_GPIO_BASE: u64 = 0xFE20_0000; // Pi 4
+
+/// BCM2835 pad control register base addresses by SoC variant.
+const BCM2835_PADS_BASE: u64 = 0x2010_0000; // Pi 1, Pi Zero
+const BCM2836_PADS_BASE: u64 = 0x3F10_0000; // Pi 2, Pi 3
+const BCM2711_PADS_BASE: u64 = 0xFE10_0000; // Pi 4
+
+/// Offset to the pad control register for GPIO 0-27 (in u32 words).
+const PADS_GPIO_0_27: usize = 0x2C / 4;
+
+/// Password required in bits [31:24] of pad register writes.
+const PADS_PASSWORD: u32 = 0x5A00_0000;
+
+/// Pad configuration: 4mA drive, slew-limited, hysteresis enabled.
+/// Matches OpenOCD's default pad configuration.
+const PADS_DEFAULT_CONFIG: u32 = PADS_PASSWORD | 0x09; // 4mA(1) | hysteresis(1<<3) | slew_limited(0)
 
 /// GPFSEL function select values.
 const FSEL_INPUT: u32 = 0b000;
@@ -86,6 +96,38 @@ impl PrecomputedPin {
             clr_offset: GPCLR0 + reg_index,
             lev_offset: GPLEV0 + reg_index,
             mask: 1u32 << (pin % 32),
+        }
+    }
+}
+
+/// Precomputed GPFSEL masks for fast pin direction switching.
+///
+/// Used in the SWD hot path to switch SWDIO between input and output mode
+/// with a single read-modify-write on the GPFSEL register, matching OpenOCD's
+/// `swdio_mode_input_mask` / `swdio_mode_output_mask` approach.
+#[derive(Debug, Clone, Copy)]
+pub struct PrecomputedDirPin {
+    /// GPFSEL register word offset for this pin.
+    fsel_offset: usize,
+    /// Mask to clear the 3-bit FSEL field to input (000): `!(7 << bit_offset)`.
+    input_mask: u32,
+    /// Mask to set the FSEL field to output (001): `1 << bit_offset`.
+    output_mask: u32,
+}
+
+impl PrecomputedDirPin {
+    /// Precompute GPFSEL masks for the given GPIO pin.
+    ///
+    /// # Panics
+    /// Panics if `pin > 53`.
+    pub fn new(pin: u8) -> Self {
+        assert!(pin <= 53, "GPIO pin {pin} out of range");
+        let reg_index = (pin / 10) as usize;
+        let bit_offset = ((pin % 10) * 3) as usize;
+        Self {
+            fsel_offset: GPFSEL0 + reg_index,
+            input_mask: !(0b111u32 << bit_offset),
+            output_mask: FSEL_OUTPUT << bit_offset,
         }
     }
 }
@@ -291,6 +333,23 @@ impl GpioRegisters {
         Ok(())
     }
 
+    /// Switch a pin to output mode using precomputed GPFSEL masks.
+    ///
+    /// This is the fast path for SWD SWDIO direction switching — a single
+    /// read-modify-write with no division or modulo at runtime.
+    #[inline]
+    pub fn set_dir_output(&self, dir: PrecomputedDirPin) {
+        let val = self.read_reg(dir.fsel_offset);
+        self.write_reg(dir.fsel_offset, (val & dir.input_mask) | dir.output_mask);
+    }
+
+    /// Switch a pin to input mode using precomputed GPFSEL masks.
+    #[inline]
+    pub fn set_dir_input(&self, dir: PrecomputedDirPin) {
+        let val = self.read_reg(dir.fsel_offset);
+        self.write_reg(dir.fsel_offset, val & dir.input_mask);
+    }
+
     /// Read all GPFSEL registers (for save/restore on attach/detach).
     pub fn read_gpfsel_all(&self) -> [u32; 6] {
         [
@@ -321,6 +380,14 @@ impl GpioRegisters {
         } else {
             self.write_reg(GPCLR0 + reg_index, bit);
         }
+    }
+
+    /// Read the level of a pin (non-precomputed, for non-hot-path use).
+    #[inline]
+    pub fn read_pin(&self, pin: u8) -> bool {
+        let reg_index = (pin / 32) as usize;
+        let bit = 1u32 << (pin % 32);
+        (self.read_reg(GPLEV0 + reg_index) & bit) != 0
     }
 
     /// Set a precomputed pin high or low (with memory barrier).
@@ -368,6 +435,120 @@ impl std::fmt::Debug for GpioRegisters {
             .finish()
     }
 }
+
+// ---------------------------------------------------------------------------
+// Pad configuration registers
+// ---------------------------------------------------------------------------
+
+/// Memory-mapped pad control register access.
+///
+/// Controls drive strength, slew rate, and hysteresis for GPIO 0-27.
+/// Requires `/dev/mem` access (not available via `/dev/gpiomem`).
+pub struct PadRegisters {
+    base: *mut u32,
+    size: usize,
+    _file: File,
+}
+
+// Safety: Same reasoning as GpioRegisters — valid pointer for struct lifetime,
+// single-threaded access guaranteed by DebugProbe being Send but not Sync.
+unsafe impl Send for PadRegisters {}
+
+impl PadRegisters {
+    /// Try to open the pad control registers. Returns `None` if unavailable
+    /// (e.g., no `/dev/mem` access).
+    pub fn try_open(soc: SocVariant) -> Option<Self> {
+        let pads_base = match soc {
+            SocVariant::Bcm2835 => BCM2835_PADS_BASE,
+            SocVariant::Bcm2836 => BCM2836_PADS_BASE,
+            SocVariant::Bcm2711 => BCM2711_PADS_BASE,
+        };
+
+        let file = match OpenOptions::new().read(true).write(true).open(MEM_PATH) {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!(
+                    "Cannot open {MEM_PATH} for pad configuration: {e}. \
+                     Pad drive strength/slew/hysteresis will not be configured. \
+                     Run as root or with appropriate permissions to enable pad configuration."
+                );
+                return None;
+            }
+        };
+
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                GPIO_BLOCK_SIZE,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                pads_base as libc::off_t,
+            )
+        };
+
+        if ptr == libc::MAP_FAILED {
+            tracing::warn!(
+                "Failed to mmap pad registers at {:#x}: {}. Pad configuration skipped.",
+                pads_base,
+                io::Error::last_os_error()
+            );
+            return None;
+        }
+
+        Some(Self {
+            base: ptr as *mut u32,
+            size: GPIO_BLOCK_SIZE,
+            _file: file,
+        })
+    }
+
+    /// Read the current pad configuration for GPIO 0-27 (for save/restore).
+    pub fn read_pads(&self) -> u32 {
+        unsafe { std::ptr::read_volatile(self.base.add(PADS_GPIO_0_27)) }
+    }
+
+    /// Apply the default pad configuration: 4mA drive, slew-limited, hysteresis enabled.
+    ///
+    /// Matches OpenOCD's pad configuration (value `0x5A000009`).
+    pub fn configure_default(&self) {
+        unsafe {
+            std::ptr::write_volatile(self.base.add(PADS_GPIO_0_27), PADS_DEFAULT_CONFIG);
+        }
+        GpioRegisters::memory_barrier();
+        tracing::debug!("Pad configuration applied: 4mA drive, slew-limited, hysteresis enabled");
+    }
+
+    /// Restore a previously saved pad configuration value.
+    pub fn restore(&self, saved: u32) {
+        // Must include the password in bits [31:24]
+        let value = PADS_PASSWORD | (saved & 0x00FF_FFFF);
+        unsafe {
+            std::ptr::write_volatile(self.base.add(PADS_GPIO_0_27), value);
+        }
+        GpioRegisters::memory_barrier();
+    }
+}
+
+impl Drop for PadRegisters {
+    fn drop(&mut self) {
+        unsafe {
+            libc::munmap(self.base as *mut libc::c_void, self.size);
+        }
+    }
+}
+
+impl std::fmt::Debug for PadRegisters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PadRegisters")
+            .field("base", &self.base)
+            .finish()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SoC detection
+// ---------------------------------------------------------------------------
 
 /// Detect the SoC variant from the device tree.
 ///
