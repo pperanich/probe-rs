@@ -2,6 +2,8 @@
 pub(crate) mod common;
 pub mod usb_util;
 
+#[cfg(feature = "bcm2835gpio")]
+pub mod bcm2835gpio;
 pub mod blackmagic;
 pub mod ch347usbjtag;
 pub mod cmsisdap;
@@ -45,7 +47,8 @@ pub use selector::DebugProbeSelector;
 const LOW_TARGET_VOLTAGE_WARNING_THRESHOLD: f32 = 1.4;
 
 static DRIVERS: LazyLock<RwLock<Vec<&'static dyn ProbeFactory>>> = LazyLock::new(|| {
-    let probes: Vec<&'static dyn ProbeFactory> = vec![
+    #[allow(unused_mut)]
+    let mut probes: Vec<&'static dyn ProbeFactory> = vec![
         &blackmagic::BlackMagicProbeFactory,
         &cmsisdap::CmsisDapFactory,
         &ftdi::FtdiProbeFactory,
@@ -56,6 +59,9 @@ static DRIVERS: LazyLock<RwLock<Vec<&'static dyn ProbeFactory>>> = LazyLock::new
         &glasgow::GlasgowFactory,
         &ch347usbjtag::Ch347UsbJtagFactory,
     ];
+
+    #[cfg(feature = "bcm2835gpio")]
+    probes.push(&bcm2835gpio::Bcm2835GpioFactory);
 
     RwLock::new(probes)
 });

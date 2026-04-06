@@ -2852,6 +2852,7 @@ dependencies = [
  "itertools 0.14.0",
  "itm",
  "jep106",
+ "libc",
  "nusb",
  "object 0.39.0",
  "parking_lot",
